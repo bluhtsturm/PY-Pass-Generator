@@ -25,7 +25,7 @@ Linux · macOS · Windows · Python 3.9+ · Standardbibliothek / standard librar
 ### Installation
 
 ```bash
-git clone <repo-url> && cd pwgen
+git clone https://github.com/bluhtsturm/PY-Pass-Generator.git && cd pwgen
 python3 pwgen.py
 ```
 
@@ -104,7 +104,7 @@ Zur Einordnung: 8 Wörter ergeben bereits rund 103 Bit. Die Untergrenze lässt s
 ### Installation
 
 ```bash
-git clone <repo-url> && cd pwgen
+git clone https://github.com/bluhtsturm/PY-Pass-Generator.git && cd pwgen
 python3 pwgen.py
 ```
 
