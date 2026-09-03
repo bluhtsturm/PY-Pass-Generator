@@ -1,4 +1,4 @@
-# pwgen.py
+# PY-Pass-Generator
 
 Passwort- und Passphrasen-Generator mit Have-I-Been-Pwned-Abfrage.
 Password and passphrase generator with Have I Been Pwned lookups.
