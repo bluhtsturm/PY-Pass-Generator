@@ -15,6 +15,7 @@ import argparse
 import atexit
 import getpass
 import hashlib
+import http.client
 import json
 import locale
 import math
@@ -27,8 +28,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 __version__ = "1.0.0"
 
@@ -83,7 +85,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "invalid_choice": "Ungueltige Auswahl.",
         "bye": "Tschuess.",
         "yes_no": "[j/n]",
-        "yes_chars": "jy",
+        "yes_no_invalid": "Bitte mit j oder n antworten.",
         "prompt_length": "Laenge ({min}-{max}) [{default}]: ",
         "prompt_symbols": "ASCII-Sonderzeichen verwenden? {yn} [j]: ",
         "prompt_ambiguous": "Mehrdeutige Zeichen ({chars}) ausschliessen? {yn} [n]: ",
@@ -102,8 +104,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "entropy_words": "Entropie: {bits} Bit ({charset} Woerter in der Liste)",
         "crack_time": "Geschaetzte Suchdauer: {value} (bei {rate} Versuchen/Sekunde)",
         "clipboard_ask": "In die Zwischenablage kopieren? {yn} [n]: ",
-        "clipboard_ok": "Kopiert. Die Zwischenablage wird beim Beenden geleert.",
+        "clipboard_ok": "Kopiert. Wird beim Beenden geleert, falls bis dahin nichts anderes kopiert wurde.",
         "clipboard_fail": "Zwischenablage nicht verfuegbar: {err}",
+        "clipboard_not_cleared": (
+            "Zwischenablage konnte nicht geprueft oder geleert werden. Bitte selbst leeren."
+        ),
         "hibp_checking": "Frage HIBP ab ...",
         "hibp_pw_clean": "Dieses Passwort taucht in keinem bekannten Leak auf.",
         "hibp_pw_pwned": "WARNUNG: Dieses Passwort taucht {count} mal in Leaks auf. Nicht verwenden.",
@@ -119,7 +124,17 @@ STRINGS: dict[str, dict[str, str]] = {
         "hibp_bad_key": "Der API-Key wurde abgelehnt (HTTP 401). Bitte pruefen.",
         "hibp_rate_limit": "Rate-Limit erreicht. Bitte {seconds} Sekunden warten.",
         "hibp_http_error": "HIBP-Fehler (HTTP {code}): {reason}",
-        "hibp_network_error": "Netzwerkfehler: {err}",
+        "hibp_network_error": "Pruefung nicht moeglich, Netzwerkfehler: {err}",
+        "hibp_bad_response": "Pruefung nicht moeglich: HIBP hat keine auswertbare Antwort geliefert.",
+        "hibp_malformed_key": (
+            "Der hinterlegte API-Key enthaelt ungueltige Zeichen, z. B. einen Zeilenumbruch."
+        ),
+        "no_hidden_input": (
+            "Pruefung nicht moeglich: Die Eingabe laesst sich hier nicht verbergen.\n"
+            "Bitte in einem normalen Terminal starten."
+        ),
+        "file_unreadable": "Datei ist vorhanden, aber nicht lesbar: {path} ({err})",
+        "file_not_utf8": "Datei ist nicht als UTF-8 gespeichert: {path}",
         "invalid_email": "Das sieht nicht nach einer E-Mail-Adresse aus.",
         "wordlist_missing": (
             "Wortliste '{name}' nicht gefunden. Erwartet in einem dieser Verzeichnisse:\n{dirs}"
@@ -153,7 +168,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "invalid_choice": "Invalid choice.",
         "bye": "Bye.",
         "yes_no": "[y/n]",
-        "yes_chars": "yj",
+        "yes_no_invalid": "Please answer y or n.",
         "prompt_length": "Length ({min}-{max}) [{default}]: ",
         "prompt_symbols": "Include ASCII symbols? {yn} [y]: ",
         "prompt_ambiguous": "Exclude ambiguous characters ({chars})? {yn} [n]: ",
@@ -172,8 +187,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "entropy_words": "Entropy: {bits} bits ({charset} words in the list)",
         "crack_time": "Estimated search time: {value} (at {rate} guesses/second)",
         "clipboard_ask": "Copy to clipboard? {yn} [n]: ",
-        "clipboard_ok": "Copied. The clipboard is cleared on exit.",
+        "clipboard_ok": "Copied. It is cleared on exit unless you copy something else first.",
         "clipboard_fail": "Clipboard unavailable: {err}",
+        "clipboard_not_cleared": (
+            "The clipboard could not be checked or cleared. Please clear it yourself."
+        ),
         "hibp_checking": "Querying HIBP ...",
         "hibp_pw_clean": "This password does not appear in any known breach.",
         "hibp_pw_pwned": "WARNING: this password appears {count} times in breaches. Do not use it.",
@@ -189,7 +207,17 @@ STRINGS: dict[str, dict[str, str]] = {
         "hibp_bad_key": "The API key was rejected (HTTP 401). Please check it.",
         "hibp_rate_limit": "Rate limit reached. Please wait {seconds} seconds.",
         "hibp_http_error": "HIBP error (HTTP {code}): {reason}",
-        "hibp_network_error": "Network error: {err}",
+        "hibp_network_error": "Check not possible, network error: {err}",
+        "hibp_bad_response": "Check not possible: HIBP did not return a usable answer.",
+        "hibp_malformed_key": (
+            "The stored API key contains invalid characters, such as a line break."
+        ),
+        "no_hidden_input": (
+            "Check not possible: the input cannot be hidden here.\n"
+            "Please run this in a regular terminal."
+        ),
+        "file_unreadable": "File exists but cannot be read: {path} ({err})",
+        "file_not_utf8": "File is not saved as UTF-8: {path}",
         "invalid_email": "That does not look like an email address.",
         "wordlist_missing": (
             "Wordlist '{name}' not found. Expected in one of these directories:\n{dirs}"
@@ -224,10 +252,11 @@ def t(key: str, **kwargs) -> str:
 
 def detect_language() -> str:
     """Guess the UI language from the environment, defaulting to English."""
-    for var in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+    # The first variable that is set decides. LANGUAGE refines LANG, so it goes first.
+    for var in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
         value = os.environ.get(var)
-        if value and value.lower().startswith("de"):
-            return "de"
+        if value:
+            return "de" if value.lower().startswith("de") else "en"
     try:
         code = locale.getdefaultlocale()[0] or ""
     except (ValueError, TypeError):
@@ -250,23 +279,33 @@ def setup_stdio() -> None:
                 pass
 
 
-def ask(prompt: str) -> str:
+def ask(prompt: str, strip: bool = True) -> str:
     """input() that turns Ctrl-C / Ctrl-D into a clean abort."""
     try:
-        return input(prompt).strip()
+        answer = input(prompt)
     except (KeyboardInterrupt, EOFError):
         print()
         raise Abort()
+    return answer.strip() if strip else answer
 
 
 def ask_yes_no(prompt: str, default: bool) -> bool:
-    answer = ask(prompt).lower()
-    if not answer:
-        return default
-    return answer[0] in t("yes_chars")
+    """Ask until the answer is unambiguous. German and English work in both UIs."""
+    while True:
+        answer = ask(prompt).lower()
+        if not answer:
+            return default
+        if answer in ("j", "ja", "y", "yes"):
+            return True
+        if answer in ("n", "nein", "no"):
+            return False
+        print(t("yes_no_invalid"))
 
 
-def ask_int(prompt: str, minimum: int, maximum: int, default: int) -> int:
+def ask_int(prompt_key: str, minimum: int, maximum: int, default: int) -> int:
+    # The bounds are meant to be edited, so they may no longer include the default.
+    default = max(minimum, min(default, maximum))
+    prompt = t(prompt_key, min=minimum, max=maximum, default=default)
     while True:
         raw = ask(prompt)
         if not raw:
@@ -290,24 +329,42 @@ class Abort(Exception):
 # --------------------------------------------------------------------------
 
 _clipboard_value: str | None = None
+_clipboard_read: Callable[[], str] | None = None  # same backend that did the copying
 
 
-def _clipboard_commands() -> list[list[str]]:
+def _clipboard_commands() -> list[tuple[list[str], list[str]]]:
+    """Pairs of (copy command, paste command), in order of preference."""
     if sys.platform == "darwin":
-        return [["pbcopy"]]
+        return [(["pbcopy"], ["pbpaste"])]
     if sys.platform.startswith("win"):
-        return [["clip"]]
-    return [["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
+        # Console.Write instead of plain output, which may be wrapped at the console width.
+        paste = "[Console]::Out.Write((Get-Clipboard -Raw))"
+        return [(["clip"], ["powershell", "-NoProfile", "-Command", paste])]
+    return [
+        (["wl-copy"], ["wl-paste", "--no-newline"]),
+        (
+            ["xclip", "-selection", "clipboard"],
+            ["xclip", "-selection", "clipboard", "-o"],
+        ),
+        (["xsel", "--clipboard", "--input"], ["xsel", "--clipboard", "--output"]),
+    ]
+
+
+def _run_paste(cmd: list[str]) -> str:
+    result = subprocess.run(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=10
+    )
+    return result.stdout.decode("utf-8", errors="replace")
 
 
 def copy_to_clipboard(value: str) -> None:
     """Copy to clipboard via pyperclip if present, otherwise via native tools."""
-    global _clipboard_value
+    global _clipboard_value, _clipboard_read
     try:
         import pyperclip  # type: ignore
 
         pyperclip.copy(value)
-        _clipboard_value = value
+        _clipboard_value, _clipboard_read = value, pyperclip.paste
         return
     except ImportError:
         pass
@@ -315,25 +372,30 @@ def copy_to_clipboard(value: str) -> None:
         raise RuntimeError(str(exc)) from exc
 
     errors = []
-    for cmd in _clipboard_commands():
+    for copy_cmd, paste_cmd in _clipboard_commands():
         try:
-            subprocess.run(cmd, input=value.encode("utf-8"), check=True, timeout=10)
-            _clipboard_value = value
+            subprocess.run(copy_cmd, input=value.encode("utf-8"), check=True, timeout=10)
+            _clipboard_value, _clipboard_read = value, lambda: _run_paste(paste_cmd)
             return
         except (OSError, subprocess.SubprocessError) as exc:
-            errors.append(f"{cmd[0]}: {exc}")
+            errors.append(f"{copy_cmd[0]}: {exc}")
     raise RuntimeError("; ".join(errors) or "no clipboard backend found")
 
 
 @atexit.register
 def _clear_clipboard() -> None:
-    """Best-effort wipe so the secret does not linger after the program exits."""
-    if _clipboard_value is None:
+    """Best-effort wipe so the secret does not linger after the program exits.
+
+    Anything the user copied in the meantime is left alone. If the content cannot
+    be read back, it might be theirs, so say so instead of overwriting it.
+    """
+    if _clipboard_value is None or _clipboard_read is None:
         return
     try:
-        copy_to_clipboard(" ")
+        if _clipboard_read().rstrip("\r\n") == _clipboard_value:
+            copy_to_clipboard(" ")
     except Exception:
-        pass
+        print(t("clipboard_not_cleared"))
 
 
 # --------------------------------------------------------------------------
@@ -442,6 +504,16 @@ def generate_password(length: int, classes: Sequence[str]) -> str:
 # --------------------------------------------------------------------------
 
 
+def read_text_file(path: Path) -> str | None:
+    """Content of a UTF-8 file, or None if there is no such file."""
+    try:
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+    except UnicodeDecodeError:
+        raise RuntimeError(t("file_not_utf8", path=path)) from None
+    except OSError as exc:
+        raise RuntimeError(t("file_unreadable", path=path, err=exc.strerror or exc)) from exc
+
+
 def wordlist_search_paths() -> list[Path]:
     here = Path(__file__).resolve().parent
     paths = [here / "wordlists", here]
@@ -461,18 +533,14 @@ def load_wordlist(lang: str) -> list[str]:
     """Load a Diceware-style wordlist. Accepts 'dice<TAB>word' and plain lines."""
     name = WORDLIST_FILES[lang]
     for directory in wordlist_search_paths():
-        candidate = directory / name
-        if candidate.is_file():
-            words = []
-            with candidate.open(encoding="utf-8") as handle:
-                for line in handle:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    parts = line.split()
-                    words.append(parts[-1])
-            if words:
-                return words
+        words = []
+        for line in (read_text_file(directory / name) or "").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            words.append(line.split()[-1])
+        if words:
+            return words
     dirs = "\n".join(f"  {d}" for d in wordlist_search_paths())
     raise FileNotFoundError(t("wordlist_missing", name=name, dirs=dirs))
 
@@ -508,21 +576,44 @@ def config_dir() -> Path:
 
 def load_api_key() -> str | None:
     key = os.environ.get("HIBP_API_KEY", "").strip()
-    if key:
-        return key
-    key_file = config_dir() / "hibp_api_key"
-    if key_file.is_file():
-        content = key_file.read_text(encoding="utf-8").strip()
-        if content:
-            return content
-    return None
+    if not key:
+        key = (read_text_file(config_dir() / "hibp_api_key") or "").strip()
+    # http.client would reject such a key too, but quotes it in the error message.
+    if not (key.isascii() and key.isprintable()):
+        raise RuntimeError(t("hibp_malformed_key"))
+    return key or None
+
+
+class HibpResponseError(Exception):
+    """HIBP answered, but the answer is neither a hit nor an all-clear."""
+
+
+# What a lookup may raise. HTTPError, URLError and timeouts are all OSErrors.
+HIBP_ERRORS = (OSError, http.client.HTTPException, HibpResponseError)
+
+
+def hibp_error_text(exc: Exception) -> str:
+    """Explain a failed lookup without repeating anything the user entered."""
+    if isinstance(exc, HibpResponseError):
+        return t("hibp_bad_response")
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code == 401:
+            return t("hibp_bad_key")
+        if exc.code == 429:
+            return t("hibp_rate_limit", seconds=exc.headers.get("Retry-After", "?"))
+        return t("hibp_http_error", code=exc.code, reason=exc.reason)
+    if isinstance(exc, urllib.error.URLError):
+        return t("hibp_network_error", err=exc.reason)
+    return t("hibp_network_error", err=exc)
 
 
 def http_get(url: str, headers: dict[str, str]) -> tuple[int, str]:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **headers})
     with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
-        charset = response.headers.get_content_charset() or "utf-8"
-        return response.status, response.read().decode(charset, errors="replace")
+        return response.status, response.read().decode("utf-8", errors="replace")
+
+
+RANGE_LINE_RE = re.compile(r"([0-9A-F]{35}):([0-9]+)")
 
 
 def check_password_pwned(password: str) -> int:
@@ -533,15 +624,33 @@ def check_password_pwned(password: str) -> int:
     """
     digest = hashlib.sha1(password.encode("utf-8")).hexdigest().upper()
     prefix, suffix = digest[:5], digest[5:]
-    _, body = http_get(HIBP_RANGE_URL.format(prefix), {"Add-Padding": "true"})
-    for line in body.splitlines():
-        candidate, _, count = line.partition(":")
-        if candidate.strip() == suffix:
-            try:
-                return int(count)
-            except ValueError:
-                return 0
-    return 0
+    status, body = http_get(HIBP_RANGE_URL.format(prefix), {"Add-Padding": "true"})
+    lines = body.split()
+    # Every range has entries, so even an empty body is not an all-clear.
+    if status != 200 or not lines:
+        raise HibpResponseError()
+    result = 0
+    for line in lines:
+        match = RANGE_LINE_RE.fullmatch(line)
+        if not match:
+            raise HibpResponseError()
+        if match[1] == suffix:
+            result = int(match[2])
+    return result
+
+
+def is_breach(entry: object) -> bool:
+    """True if every field that action_check_email prints has a usable type."""
+    if not isinstance(entry, dict):
+        return False
+    classes = entry.get("DataClasses", [])
+    return (
+        isinstance(entry.get("Title", entry.get("Name")), str)
+        and isinstance(entry.get("BreachDate", ""), str)
+        and isinstance(entry.get("PwnCount", 0), int)
+        and isinstance(classes, list)
+        and all(isinstance(c, str) for c in classes)
+    )
 
 
 def check_email_pwned(email: str, api_key: str) -> list[dict]:
@@ -549,12 +658,18 @@ def check_email_pwned(email: str, api_key: str) -> list[dict]:
     quoted = urllib.parse.quote(email, safe="")
     url = HIBP_ACCOUNT_URL.format(quoted) + "?truncateResponse=false"
     try:
-        _, body = http_get(url, {"hibp-api-key": api_key})
+        status, body = http_get(url, {"hibp-api-key": api_key})
     except urllib.error.HTTPError as exc:
-        if exc.code == 404:
+        if exc.code == 404:  # documented answer for "no breaches"
             return []
         raise
-    return json.loads(body)
+    try:
+        breaches = json.loads(body)
+    except ValueError:
+        raise HibpResponseError() from None
+    if status != 200 or not isinstance(breaches, list) or not all(map(is_breach, breaches)):
+        raise HibpResponseError()
+    return breaches
 
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -566,17 +681,12 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def action_password() -> None:
-    length = ask_int(
-        t("prompt_length", min=MIN_PW_LENGTH, max=MAX_PW_LENGTH, default=DEFAULT_PW_LENGTH),
-        MIN_PW_LENGTH,
-        MAX_PW_LENGTH,
-        DEFAULT_PW_LENGTH,
-    )
+    length = ask_int("prompt_length", MIN_PW_LENGTH, MAX_PW_LENGTH, DEFAULT_PW_LENGTH)
     use_symbols = ask_yes_no(t("prompt_symbols", yn=t("yes_no")), True)
     exclude_ambiguous = ask_yes_no(
         t("prompt_ambiguous", chars=AMBIGUOUS_CHARS, yn=t("yes_no")), False
     )
-    count = ask_int(t("prompt_count"), 1, 50, 1)
+    count = ask_int("prompt_count", 1, 50, 1)
 
     classes = build_alphabet(use_symbols, exclude_ambiguous)
     pool = len("".join(classes))
@@ -604,13 +714,8 @@ def action_passphrase(preset: str | None = None) -> None:
     words = load_wordlist(lang)
     print(t("wordlist_loaded", name=WORDLIST_FILES[lang], count=len(words)))
 
-    count = ask_int(
-        t("prompt_words", min=MIN_WORDS, max=MAX_WORDS, default=DEFAULT_WORDS),
-        MIN_WORDS,
-        MAX_WORDS,
-        DEFAULT_WORDS,
-    )
-    separator = ask(t("prompt_separator")) or "-"
+    count = ask_int("prompt_words", MIN_WORDS, MAX_WORDS, DEFAULT_WORDS)
+    separator = ask(t("prompt_separator"), strip=False) or "-"
     capitalize = ask_yes_no(t("prompt_capitalize", yn=t("yes_no")), False)
     append_digit = ask_yes_no(t("prompt_digit", yn=t("yes_no")), False)
 
@@ -633,7 +738,13 @@ def offer_clipboard(value: str) -> None:
 def action_check_password() -> None:
     print(t("hibp_pw_note"))
     try:
-        password = getpass.getpass(t("prompt_password_hidden"))
+        with warnings.catch_warnings():
+            # By default getpass only warns and then reads the password with echo on.
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            password = getpass.getpass(t("prompt_password_hidden"))
+    except getpass.GetPassWarning:
+        print(t("no_hidden_input"))
+        return
     except (KeyboardInterrupt, EOFError):
         print()
         raise Abort()
@@ -642,11 +753,8 @@ def action_check_password() -> None:
     print(t("hibp_checking"))
     try:
         count = check_password_pwned(password)
-    except urllib.error.HTTPError as exc:
-        print(t("hibp_http_error", code=exc.code, reason=exc.reason))
-        return
-    except urllib.error.URLError as exc:
-        print(t("hibp_network_error", err=exc.reason))
+    except HIBP_ERRORS as exc:
+        print(hibp_error_text(exc))
         return
     if count:
         print(t("hibp_pw_pwned", count=fmt_int(count)))
@@ -666,16 +774,8 @@ def action_check_email() -> None:
     print(t("hibp_checking"))
     try:
         breaches = check_email_pwned(email, api_key)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 401:
-            print(t("hibp_bad_key"))
-        elif exc.code == 429:
-            print(t("hibp_rate_limit", seconds=exc.headers.get("Retry-After", "?")))
-        else:
-            print(t("hibp_http_error", code=exc.code, reason=exc.reason))
-        return
-    except urllib.error.URLError as exc:
-        print(t("hibp_network_error", err=exc.reason))
+    except HIBP_ERRORS as exc:
+        print(hibp_error_text(exc))
         return
 
     if not breaches:
@@ -740,6 +840,8 @@ def main_menu(wordlist_preset: str | None = None) -> int:
             action()
         except Abort:
             print(t("aborted"))
+        except KeyboardInterrupt:  # Ctrl-C outside a prompt, e.g. during a lookup
+            print("\n" + t("aborted"))
         except (FileNotFoundError, ValueError, RuntimeError) as exc:
             print(str(exc))
 
