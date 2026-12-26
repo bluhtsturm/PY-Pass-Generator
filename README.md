@@ -25,7 +25,7 @@ Linux · macOS · Windows · Python 3.9+ · Standardbibliothek / standard librar
 ### Installation
 
 ```bash
-git clone https://github.com/bluhtsturm/PY-Pass-Generator.git && cd pwgen
+git clone https://github.com/bluhtsturm/PY-Pass-Generator.git && cd PY-Pass-Generator
 python3 pwgen.py
 ```
 
@@ -57,14 +57,19 @@ Key beziehen: <https://haveibeenpwned.com/API/Key> (kostenpflichtiges Abo).
 - Zufall kommt ausschließlich aus `secrets`, nie aus `random`.
 - Zu prüfende Passwörter werden über `getpass` eingelesen und landen daher weder
   in der Shell-History noch in der Prozessliste. Es gibt bewusst **kein**
-  Kommandozeilen-Flag, um ein Passwort zu übergeben.
+  Kommandozeilen-Flag, um ein Passwort zu übergeben. Lässt sich die Eingabe nicht
+  verbergen, bricht die Prüfung ab, bevor etwas gelesen wird.
 - Bei der Passwortprüfung verlassen nur die ersten fünf Zeichen des SHA-1-Hashes
   den Rechner (k-Anonymität). Der Abgleich passiert lokal. Der Header
   `Add-Padding: true` sorgt dafür, dass auch die Antwortgröße nichts verrät.
 - Die Zeichenklassen werden per Rejection-Sampling garantiert, nicht durch feste
   Positionen im String. Das erhält die Gleichverteilung über alle gültigen Passwörter.
-- Die Zwischenablage wird beim Beenden überschrieben. Verlass dich nicht darauf,
-  wenn das Programm hart abstürzt.
+- Liefert HIBP keine auswertbare Antwort, meldet das Programm „Prüfung nicht
+  möglich“ und nie eine Entwarnung.
+- Die Zwischenablage wird beim Beenden geleert, sofern dort noch das kopierte
+  Geheimnis steht. Inzwischen kopierte Inhalte bleiben erhalten. Lässt sich der
+  Inhalt nicht prüfen, wird nichts überschrieben und ein Hinweis ausgegeben.
+  Verlass dich nicht darauf, wenn das Programm hart abstürzt.
 - **Einschränkung:** Python-Strings sind unveränderlich. Ein sicheres Überschreiben
   der Geheimnisse im Arbeitsspeicher ist nicht möglich. Für ein lokales CLI-Werkzeug
   ist das vertretbar, für ein Langläufer-Programm wäre es das nicht.
@@ -84,7 +89,14 @@ Entropie hat das keinen Einfluss.
 
 Zur Einordnung: 8 Wörter ergeben bereits rund 103 Bit. Die Untergrenze lässt sich
 über die Konstante `MIN_WORDS` im Skriptkopf anpassen, ebenso `MIN_PW_LENGTH`,
-`AMBIGUOUS_CHARS` und `GUESSES_PER_SECOND`.
+`AMBIGUOUS_CHARS` und `GUESSES_PER_SECOND`. Liegt ein Vorgabewert (`DEFAULT_*`)
+danach außerhalb der Grenzen, gilt die nächstliegende Grenze.
+
+### Tests
+
+```bash
+python3 -m unittest
+```
 
 ---
 
@@ -104,7 +116,7 @@ Zur Einordnung: 8 Wörter ergeben bereits rund 103 Bit. Die Untergrenze lässt s
 ### Installation
 
 ```bash
-git clone https://github.com/bluhtsturm/PY-Pass-Generator.git && cd pwgen
+git clone https://github.com/bluhtsturm/PY-Pass-Generator.git && cd PY-Pass-Generator
 python3 pwgen.py
 ```
 
@@ -136,13 +148,18 @@ Get a key at <https://haveibeenpwned.com/API/Key> (paid subscription).
 - Randomness comes from `secrets` only, never from `random`.
 - Passwords to be checked are read via `getpass`, so they never reach the shell
   history or the process list. There is deliberately **no** command line flag for
-  passing a password.
+  passing a password. If the input cannot be hidden, the check stops before
+  reading anything.
 - During a password check only the first five characters of the SHA-1 hash leave
   the machine (k-anonymity); the comparison happens locally. The
   `Add-Padding: true` header keeps the response size from leaking anything.
 - Character classes are guaranteed by rejection sampling rather than fixed
   positions, which preserves a uniform distribution over all valid passwords.
-- The clipboard is overwritten on exit. Do not rely on that if the program is
+- If HIBP does not return a usable answer, the program reports "Check not
+  possible" and never an all-clear.
+- The clipboard is cleared on exit if it still holds the copied secret. Anything
+  copied since then is kept. If the content cannot be checked, nothing is
+  overwritten and a notice is printed. Do not rely on this if the program is
   killed hard.
 - **Limitation:** Python strings are immutable, so secrets cannot be securely
   wiped from memory. Acceptable for a local CLI tool; it would not be for a
@@ -162,7 +179,14 @@ the word boundary there is visually ambiguous. Entropy is unaffected.
 
 For context: 8 words already yield about 103 bits. Adjust the lower bound via the
 `MIN_WORDS` constant at the top of the script, along with `MIN_PW_LENGTH`,
-`AMBIGUOUS_CHARS` and `GUESSES_PER_SECOND`.
+`AMBIGUOUS_CHARS` and `GUESSES_PER_SECOND`. If a default (`DEFAULT_*`) then falls
+outside the bounds, the nearest bound is used.
+
+### Tests
+
+```bash
+python3 -m unittest
+```
 
 ---
 
